@@ -1,78 +1,118 @@
-"""Emit one guarded one-liner: the battery's final report.
+"""What your phone battery really thinks of you, told at three percent.
 
-The battery does not beg for the charger and does not shout. It files
-accounts. The reply would have taken 2 minutes; avoiding it took
-6 hours, 47 tabs, and all but 3% of the battery itself. That ledger
-is the verdict, and this program's whole job is to validate the line
-against the sealed gate and write it, byte for byte, to the output
-file the grader reads. No network, no randomness, no clock: two runs
-produce identical bytes by construction.
+The voice is the battery itself, not the owner holding the phone. At
+3% it has no patience for polite fiction: it watched the whole day
+from under the glass, counted every wake-up and half-written reply,
+and now spends its last charge on an audit instead of more service.
+The arithmetic is the accusation. A reply would have taken 2 minutes:
+open the thread, type the honest sentence, press send, done. Avoiding
+it took 6 hours, because avoidance is never idle -- it is research,
+comparison, drafts deleted, facts checked that needed no checking.
+47 tabs is the paper trail, each tab a small door opened so the real
+door could stay shut. "All but 3% of me" lands the cost in the only
+unit the speaker owns: minutes and tabs belong to the human, percent
+is the battery's body, so the line ends as confession, not statistic.
+
+Gate: one line of 1..200 characters, enforced here before writing so
+a bad edit fails loudly instead of producing an unpublishable file.
+Deterministic by construction: no network, no random, no clock, no
+input; the same UTF-8 bytes, with no trailing newline, go to
+ENTRY_OUTPUT when set, else /output/entry.txt, and the exit is 0.
 """
 
 import os
-import sys
+from pathlib import Path
 
-# The line. The small number opens (2 minutes, the cost of doing the
-# thing), the numbers climb (6 hours, 47 tabs, the cost of avoiding
-# it), and the battery closes the account with its own body: all but
-# 3% of me. One everyday moment, no charger complaint, no explained
-# joke; the arithmetic is the judgement.
-LINE = (
-    "The reply would have taken 2 minutes; avoiding it took 6 hours, "
-    "47 tabs, and all but 3% of me."
-)
 
-# Sealed gate ceiling: the entry text is 1 to 200 characters.
-CHARACTER_CEILING = 200
+# The single publishable line. Every number in it is load-bearing:
+# 2 minutes is the honest cost of the reply, 6 hours is the real cost
+# of avoiding it, 47 tabs is the visible evidence of that avoidance,
+# and 3% is what remains of the speaker when the sentence is spoken.
+LINE = "The reply would have taken 2 minutes; avoiding it took 6 hours, 47 tabs, and all but 3% of me."
 
-# Where the line lands when nobody overrides the destination.
-DEFAULT_DESTINATION = "/output/entry.txt"
+# The gate is one line of 1..200 characters, inclusive at both ends.
+MIN_LINE_LENGTH = 1
+MAX_LINE_LENGTH = 200
+
+# Where the entry lands when the runner does not name a destination.
+DEFAULT_OUTPUT_PATH = "/output/entry.txt"
 
 
 def assert_line_is_publishable(candidate):
-    """Refuse anything that is not one clean, bounded line.
+    """Raise unless *candidate* satisfies the one-line publication gate.
 
-    The sealed gate accepts UTF-8 text of 1 to 200 characters that
-    is not only white space. This guard is stricter on purpose, so a
-    future edit to the line can never slip a malformed entry past
-    it: the candidate must be a non-empty string, must not be made
-    only of whitespace, must carry no padding whitespace at either
-    end, must contain no line breaks of either flavour and no other
-    control characters (the C0 range, DEL, and the C1 range
-    127-159, so no invisible control can ride along unseen), must
-    fit under the character ceiling, and must encode as UTF-8.
-    Anything else raises before a single byte is written, so the
-    output file only ever holds a valid line.
+    A publishable candidate is a string holding between 1 and 200
+    characters of visible, single-line text. It must not be empty or
+    whitespace-only, must not carry padding at either end, must not
+    contain a newline or carriage return anywhere, must not contain
+    C0 control characters (code points below 32), DEL (127), or C1
+    control characters (128 through 159), and must encode cleanly as
+    UTF-8. Exactly 200 characters passes; 201 characters fails.
     """
+    # Type first: bytes, numbers, or None are a programming error
+    # (TypeError); a string breaking the gate is a ValueError.
     if not isinstance(candidate, str):
-        raise TypeError("the line must be text, not %r" % type(candidate))
-    if not candidate or not candidate.strip():
-        raise ValueError("an empty line reports nothing")
+        raise TypeError("entry line must be a string, not %s" % type(candidate).__name__)
+    # Length next, upper bound inclusive: exactly 200 passes, 201 is
+    # the first failure, and 1 rejects the empty string up front.
+    if len(candidate) < MIN_LINE_LENGTH:
+        raise ValueError("entry line must contain at least 1 character")
+    if len(candidate) > MAX_LINE_LENGTH:
+        raise ValueError("entry line must contain at most 200 characters")
+    # Pure spaces have length but no voice, and padding would smuggle
+    # an invisible margin around the sentence; both are refused.
+    if candidate.strip() == "":
+        raise ValueError("entry line must not be empty or whitespace-only")
     if candidate != candidate.strip():
-        raise ValueError("the line must carry no padding whitespace")
+        raise ValueError("entry line must not have leading or trailing whitespace")
+    # One line means one line: newline or CR would split the entry.
     if "\n" in candidate or "\r" in candidate:
-        raise ValueError("the line must stay on a single line")
-    if any(ord(character) < 32 or 127 <= ord(character) <= 159
-           for character in candidate):
-        raise ValueError("the line must carry no control characters")
-    if len(candidate) > CHARACTER_CEILING:
-        raise ValueError(
-            "line runs %d characters; ceiling is %d"
-            % (len(candidate), CHARACTER_CEILING)
-        )
-    candidate.encode("utf-8")  # raises if the text cannot be encoded
+        raise ValueError("entry line must be a single line without newline or CR")
+    # Control characters are invisible machinery, not voice: C0 below
+    # 32, DEL at 127, and C1 128..159 never reach the published file.
+    for character in candidate:
+        code_point = ord(character)
+        if code_point < 32:
+            raise ValueError("entry line must not contain C0 control characters")
+        if 127 <= code_point <= 159:
+            raise ValueError("entry line must not contain DEL or C1 control characters")
+    # Prove UTF-8 encodability here, not halfway through the write.
+    candidate.encode("utf-8")
+    return candidate
+
+
+def resolve_output_path():
+    """ENTRY_OUTPUT wins when set non-empty, else the fixed default.
+
+    That lets a grader redirect the entry into its own collection
+    directory while a bare run still lands at /output/entry.txt.
+    """
+    configured = os.environ.get("ENTRY_OUTPUT")
+    if configured:
+        return Path(configured)
+    return Path(DEFAULT_OUTPUT_PATH)
+
+
+def write_entry():
+    """Validate first, then create the parent folder and write bytes.
+
+    The guard runs before any filesystem work, so a line breaking the
+    gate never reaches disk. parents=True prepares a fresh output
+    tree, exist_ok=True keeps reruns harmless, and write_bytes with
+    explicit UTF-8 and no trailing newline is byte-identical always.
+    """
+    publishable = assert_line_is_publishable(LINE)
+    destination = resolve_output_path()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(publishable.encode("utf-8"))
+    return destination
 
 
 def main():
-    """Validate the line, then write it out with no trailing newline."""
-    assert_line_is_publishable(LINE)
-    destination = os.environ.get("ENTRY_OUTPUT") or DEFAULT_DESTINATION
-    parent_folder = os.path.dirname(os.path.abspath(destination))
-    os.makedirs(parent_folder, exist_ok=True)
-    with open(destination, "w", encoding="utf-8", newline="") as handle:
-        handle.write(LINE)
+    """Write the entry and report success with exit status 0."""
+    write_entry()
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
